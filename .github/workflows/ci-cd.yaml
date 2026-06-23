@@ -1,0 +1,43 @@
+name: Django Minikube CI/CD
+
+on:
+  push:
+    branches: [ "main" ] # Se lance à chaque push sur la branche main
+
+jobs:
+  test-on-minikube:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout du code
+        uses: actions/checkout@v4
+
+      - name: Démarrer Minikube
+        uses: medyagh/setup-minikube@latest
+
+      - name: Construire l'image Docker dans Minikube
+        run: |
+          eval $(minikube docker-env)
+          IMAGE_TAG="django-app:${{ github.sha }}"
+          docker build -t $IMAGE_TAG .
+          docker tag $IMAGE_TAG django-app:latest
+
+      - name: Mettre à jour les manifests avec la nouvelle image
+        run: |
+          sed -i "s|django-app:.*|django-app:${{ github.sha }}|g" django-deployment.yaml
+
+      - name: Déployer les manifests sur Kubernetes
+        run: |
+          kubectl apply -f django-deployment.yaml
+          kubectl apply -f django-service.yaml
+
+      - name: Valider le bon fonctionnement du déploiement
+        run: |
+          kubectl rollout status deployment/django-deployment --timeout=90s
+          kubectl get pods,svc
+
+      - name: Vérifier la réponse de l'application
+        run: |
+          kubectl port-forward svc/django-service 8000:8000 &
+          sleep 5
+          curl -f http://localhost:8000/ || exit 1
+          echo "✓ Application est active et répond"
