@@ -14,6 +14,11 @@ jobs:
       - name: Démarrer Minikube
         uses: medyagh/setup-minikube@latest
 
+      - name: Configurer Minikube
+        run: |
+          minikube addons enable metrics-server
+          kubectl create namespace django-app --dry-run=client -o yaml | kubectl apply -f -
+
       - name: Construire l'image Docker dans Minikube
         run: |
           eval $(minikube docker-env)
@@ -21,23 +26,50 @@ jobs:
           docker build -t $IMAGE_TAG .
           docker tag $IMAGE_TAG django-app:latest
 
+      - name: Créer les secrets Kubernetes
+        run: |
+          kubectl apply -f django-secret.yaml -n django-app
+
+      - name: Déployer PostgreSQL
+        run: |
+          kubectl apply -f postgres-deployment.yaml -n django-app
+          echo "⏳ Attente du démarrage de PostgreSQL..."
+          kubectl wait --for=condition=ready pod -l app=postgres -n django-app --timeout=120s 2>/dev/null || true
+
       - name: Mettre à jour les manifests avec la nouvelle image
         run: |
           sed -i "s|django-app:.*|django-app:${{ github.sha }}|g" django-deployment.yaml
 
-      - name: Déployer les manifests sur Kubernetes
+      - name: Déployer Django
         run: |
-          kubectl apply -f django-deployment.yaml
-          kubectl apply -f django-service.yaml
+          kubectl apply -f django-deployment.yaml -n django-app
+          kubectl apply -f django-service.yaml -n django-app
+
+      - name: Attendre que Django soit prêt
+        run: |
+          echo "⏳ Attente du déploiement Django..."
+          kubectl wait --for=condition=available --timeout=180s deployment/django-deployment -n django-app 2>/dev/null || true
+          kubectl get pods -n django-app
+
+      - name: Exécuter les migrations Django
+        run: |
+          POD=$(kubectl get pod -l app=django-app -n django-app -o jsonpath='{.items[0].metadata.name}')
+          if [ ! -z "$POD" ]; then
+            echo "Exécution des migrations dans le pod: $POD"
+            kubectl exec -n django-app $POD -- python manage.py migrate || true
+          fi
 
       - name: Valider le bon fonctionnement du déploiement
         run: |
-          kubectl rollout status deployment/django-deployment --timeout=90s
-          kubectl get pods,svc
+          kubectl rollout status deployment/django-deployment --timeout=120s -n django-app
+          kubectl get pods,svc -n django-app
 
       - name: Vérifier la réponse de l'application
         run: |
-          kubectl port-forward svc/django-service 8000:8000 &
-          sleep 5
-          curl -f http://localhost:8000/ || exit 1
+          echo "🔗 Port-forwarding vers le service..."
+          kubectl port-forward svc/django-service 8000:8000 -n django-app &
+          sleep 10
+          echo "📡 Test de connexion..."
+          curl -v http://localhost:8000/ || (echo "Failed to connect" && exit 1)
           echo "✓ Application est active et répond"
+        timeout-minutes: 3

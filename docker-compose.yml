@@ -19,7 +19,7 @@ services:
 
   django:
     build: .
-    command: python manage.py runserver 0.0.0.0:8000
+    command: sh -c "./wait-for-db.sh postgres && python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
     environment:
       DEBUG: ${DEBUG:-True}
       SECRET_KEY: ${SECRET_KEY:-django-insecure-dev-key}
@@ -28,6 +28,7 @@ services:
       DB_USER: ${DB_USER:-django_user}
       DB_PASSWORD: ${DB_PASSWORD:-django_password}
       DB_PORT: 5432
+      PGPASSWORD: ${DB_PASSWORD:-django_password}
     ports:
       - "8000:8000"
     volumes:

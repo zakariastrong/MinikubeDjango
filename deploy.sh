@@ -3,6 +3,8 @@
 
 set -e
 
+NAMESPACE="django-app"
+
 echo "🚀 Starting MinikubeDjango deployment..."
 
 # Check if Minikube is running
@@ -21,37 +23,54 @@ docker build -t django-app:latest .
 
 # Create namespace
 echo "📦 Creating namespace..."
-kubectl create namespace django-app --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace $NAMESPACE --dry-run=client -o yaml | kubectl apply -f -
 
 # Apply secrets
 echo "🔐 Applying secrets..."
-kubectl apply -f django-secret.yaml -n django-app
+kubectl apply -f django-secret.yaml -n $NAMESPACE
 
 # Deploy PostgreSQL
 echo "🗄️  Deploying PostgreSQL..."
-kubectl apply -f postgres-deployment.yaml -n django-app
+kubectl apply -f postgres-deployment.yaml -n $NAMESPACE
 
 # Wait for PostgreSQL to be ready
 echo "⏳ Waiting for PostgreSQL to be ready..."
-kubectl wait --for=condition=ready pod -l app=postgres -n django-app --timeout=120s 2>/dev/null || true
+kubectl wait --for=condition=ready pod -l app=postgres -n $NAMESPACE --timeout=120s 2>/dev/null || true
+sleep 5
 
 # Deploy Django
 echo "🎯 Deploying Django application..."
-kubectl apply -f django-deployment.yaml -n django-app
-kubectl apply -f django-service.yaml -n django-app
+kubectl apply -f django-deployment.yaml -n $NAMESPACE
+kubectl apply -f django-service.yaml -n $NAMESPACE
 
 # Wait for deployment to be ready
 echo "⏳ Waiting for Django deployment to be ready..."
-kubectl wait --for=condition=available --timeout=300s deployment/django-deployment -n django-app 2>/dev/null || true
+kubectl wait --for=condition=available --timeout=300s deployment/django-deployment -n $NAMESPACE 2>/dev/null || true
+
+# Run migrations
+echo "🔄 Running Django migrations..."
+POD=$(kubectl get pod -l app=django-app -n $NAMESPACE -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
+if [ ! -z "$POD" ]; then
+    echo "Pod found: $POD"
+    kubectl exec -n $NAMESPACE $POD -- python manage.py migrate || true
+else
+    echo "⚠️  No Django pod found yet, migrations will run in the pod startup"
+fi
 
 # Get service info
 echo ""
 echo "✅ Deployment complete!"
 echo ""
 echo "📊 Service Information:"
-kubectl get svc django-service -n django-app
+kubectl get svc django-service -n $NAMESPACE
+echo ""
+echo "📋 Pods Status:"
+kubectl get pods -n $NAMESPACE
 echo ""
 echo "🔗 To access the application:"
-echo "kubectl port-forward svc/django-service 8000:8000 -n django-app"
+echo "kubectl port-forward svc/django-service 8000:8000 -n $NAMESPACE"
 echo ""
 echo "🌐 Then visit: http://localhost:8000/"
+echo ""
+echo "📊 To view logs:"
+echo "kubectl logs -f deployment/django-deployment -n $NAMESPACE"
